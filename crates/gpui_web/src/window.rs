@@ -311,7 +311,8 @@ impl WebWindow {
                     (pw, ph, lw, lh)
                 };
 
-            let scale_changed = inner.notify_scale.replace(false);
+            let scale_changed =
+                inner.notify_scale.replace(false) || inner.state.borrow().scale_factor != dpr_f32;
             let prev = inner.last_physical_size.get();
             let size_changed = prev != (physical_width, physical_height);
 
