@@ -3,9 +3,11 @@
 //! collide. A publish offer waits for its answer before the next one starts; changes made meanwhile go into the next
 //! offer. Every published sender is announced with a `track` frame before the offer that carries it. The app holds a
 //! `CallHandle` to publish, mute, ask for layers and leave, reads `CallEvent`s, and runs `CallSession::run` on its
-//! foreground executor. Until the call lets the person in (a waiting room may come first) and while a lost socket
-//! is resumed with the resume secret, commands and connection events wait and run once the call is back. Dropping
-//! the session, also by cancelling its task, stops every published track and closes both connections.
+//! foreground executor. Until the call lets the person in (a waiting room may come first), commands wait and run
+//! once it does. While a lost socket is resumed with the resume secret, media keeps flowing on the peer connections,
+//! so muting, unpublishing and replacing a track take effect on the track at once and only their frames wait for the
+//! call to be back; the resume backoff runs beside the commands rather than in front of them. Dropping the session,
+//! also by cancelling its task, stops every published track and closes both connections.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,7 +17,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use futures::future::LocalBoxFuture;
+use futures::future::{self, Either, LocalBoxFuture};
 use futures::stream::{self, LocalBoxStream};
 
 use crate::backend::{ConnectionEvent, ConnectionState, LocalTrack, MediaBackend, PeerConnection, SendParameters, SenderId};
@@ -158,6 +160,14 @@ enum Input<Track, RemoteTrack> {
 
 type Inputs<Track, RemoteTrack> = LocalBoxStream<'static, Input<Track, RemoteTrack>>;
 
+type Frames = LocalBoxStream<'static, Result<Option<ServerFrame>>>;
+
+enum Next<Track, RemoteTrack> {
+    Input(Input<Track, RemoteTrack>),
+    ResumeDue,
+    Finished,
+}
+
 enum Flow {
     Continue,
     Stop,
@@ -187,6 +197,7 @@ pub struct CallSession<B: MediaBackend, S: Signalling> {
     joined: Option<Joined>,
     presence: Presence,
     resume_attempts: usize,
+    resume_timer: Option<LocalBoxFuture<'static, ()>>,
     held: Vec<Input<B::LocalTrack, B::RemoteTrack>>,
     publish: Option<B::Connection>,
     subscribe: Option<B::Connection>,
@@ -216,6 +227,7 @@ pub fn start<B: MediaBackend, S: Signalling>(
         joined: None,
         presence: Presence::Admitting,
         resume_attempts: 0,
+        resume_timer: None,
         held: Vec::new(),
         publish: None,
         subscribe: None,
@@ -234,8 +246,10 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             .take()
             .context("A call session runs once; start a new one to join again")?;
         let (connection_events, connection_receiver) = mpsc::unbounded();
-        let mut inputs = self.inputs(commands, connection_receiver);
-        let outcome = self.attend(admission, &mut inputs, connection_events).await;
+        let mut frames = self.frames();
+        let mut local = stream::select(commands.map(Input::Command), connection_receiver.map(Input::Connection))
+            .boxed_local();
+        let outcome = self.attend(admission, &mut frames, &mut local, connection_events).await;
         if let Err(error) = &outcome {
             self.emit(CallEvent::Ended {
                 reason: format!("The call stopped on an error: {error:#}"),
@@ -248,11 +262,12 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     async fn attend(
         &mut self,
         admission: Admission,
-        inputs: &mut Inputs<B::LocalTrack, B::RemoteTrack>,
+        frames: &mut Frames,
+        local: &mut Inputs<B::LocalTrack, B::RemoteTrack>,
         connection_events: UnboundedSender<ConnectionEvent<B::RemoteTrack>>,
     ) -> Result<()> {
         self.signalling.open(admission).await?;
-        let Some(joined) = self.wait_for_admission(inputs).await? else {
+        let Some(joined) = self.wait_for_admission(frames, local).await? else {
             return Ok(());
         };
         self.connect(&joined.ice_servers, connection_events)?;
@@ -262,14 +277,20 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         if let Flow::Stop = self.run_held().await? {
             return Ok(());
         }
-        self.drive(inputs).await
+        self.drive(frames, local).await
     }
 
     async fn wait_for_admission(
         &mut self,
-        inputs: &mut Inputs<B::LocalTrack, B::RemoteTrack>,
+        frames: &mut Frames,
+        local: &mut Inputs<B::LocalTrack, B::RemoteTrack>,
     ) -> Result<Option<Joined>> {
-        while let Some(input) = inputs.next().await {
+        loop {
+            let input = match self.next(frames, local).await {
+                Next::Input(input) => input,
+                Next::ResumeDue => continue,
+                Next::Finished => break,
+            };
             match input {
                 Input::Frame(Ok(Some(ServerFrame::Joined(joined)))) => return Ok(Some(joined)),
                 Input::Frame(Ok(Some(frame))) => {
@@ -305,16 +326,42 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         Ok(Flow::Continue)
     }
 
-    async fn drive(&mut self, inputs: &mut Inputs<B::LocalTrack, B::RemoteTrack>) -> Result<()> {
-        while let Some(input) = inputs.next().await {
-            if let Flow::Stop = self.handle(input).await? {
+    async fn drive(&mut self, frames: &mut Frames, local: &mut Inputs<B::LocalTrack, B::RemoteTrack>) -> Result<()> {
+        loop {
+            let flow = match self.next(frames, local).await {
+                Next::Input(input) => self.handle(input).await?,
+                Next::ResumeDue => self.try_resume().await?,
+                Next::Finished => return Ok(()),
+            };
+            if let Flow::Stop = flow {
                 return Ok(());
             }
             if let Flow::Stop = self.run_held().await? {
                 return Ok(());
             }
         }
-        Ok(())
+    }
+
+    async fn next(
+        &mut self,
+        frames: &mut Frames,
+        local: &mut Inputs<B::LocalTrack, B::RemoteTrack>,
+    ) -> Next<B::LocalTrack, B::RemoteTrack> {
+        if let Some(timer) = self.resume_timer.take() {
+            return match future::select(local.next(), timer).await {
+                Either::Left((Some(input), timer)) => {
+                    self.resume_timer = Some(timer);
+                    Next::Input(input)
+                }
+                Either::Left((None, _)) => Next::Finished,
+                Either::Right(((), _)) => Next::ResumeDue,
+            };
+        }
+        match future::select(frames.next(), local.next()).await {
+            Either::Left((Some(frame), _)) => Next::Input(Input::Frame(frame)),
+            Either::Right((Some(input), _)) => Next::Input(input),
+            Either::Left((None, _)) | Either::Right((None, _)) => Next::Finished,
+        }
     }
 
     async fn run_held(&mut self) -> Result<Flow> {
@@ -329,19 +376,11 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         Ok(Flow::Continue)
     }
 
-    fn inputs(
-        &self,
-        commands: UnboundedReceiver<Command<B::LocalTrack>>,
-        connection_events: UnboundedReceiver<ConnectionEvent<B::RemoteTrack>>,
-    ) -> Inputs<B::LocalTrack, B::RemoteTrack> {
-        let frames = stream::unfold(self.signalling.clone(), |signalling| async move {
+    fn frames(&self) -> Frames {
+        stream::unfold(self.signalling.clone(), |signalling| async move {
             let frame = signalling.next_frame().await;
-            Some((Input::Frame(frame), signalling))
-        });
-        stream::select(
-            frames.boxed_local(),
-            stream::select(commands.map(Input::Command), connection_events.map(Input::Connection)),
-        )
+            Some((frame, signalling))
+        })
         .boxed_local()
     }
 
@@ -370,10 +409,7 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
                 self.leave().await;
                 Ok(Flow::Stop)
             }
-            input if self.presence == Presence::Resuming => {
-                self.held.push(input);
-                Ok(Flow::Continue)
-            }
+            input if self.presence == Presence::Resuming => self.on_input_while_resuming(input).await,
             Input::Command(command) => self.on_command(command).await,
             Input::Connection(event) => self.on_connection_event(event).await,
         };
@@ -440,6 +476,28 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             ConnectionEvent::AudioPlaybackFailed { mid, reason } => {
                 self.emit(CallEvent::AudioPlaybackFailed { mid, reason })
             }
+        }
+        Ok(Flow::Continue)
+    }
+
+    async fn on_input_while_resuming(&mut self, input: Input<B::LocalTrack, B::RemoteTrack>) -> Result<Flow> {
+        match input {
+            Input::Command(Command::Mute(source)) => {
+                self.mute_locally(source, Mute::Muted);
+            }
+            Input::Command(Command::Unmute(source)) => {
+                self.mute_locally(source, Mute::Unmuted);
+            }
+            Input::Command(Command::Unpublish(source)) => {
+                if self.remove_publication_locally(source)? {
+                    self.renegotiate = true;
+                }
+            }
+            Input::Command(Command::Replace { source, track }) => self.replace_publication(source, track).await?,
+            Input::Connection(ConnectionEvent::Candidate { .. }) | Input::Command(_) | Input::Frame(_) => {
+                self.held.push(input)
+            }
+            Input::Connection(event) => return self.on_connection_event(event).await,
         }
         Ok(Flow::Continue)
     }
@@ -521,41 +579,48 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     }
 
     async fn remove_publication(&mut self, source: Source) -> Result<()> {
+        if self.remove_publication_locally(source)? {
+            self.offer_publish().await?;
+        }
+        Ok(())
+    }
+
+    fn remove_publication_locally(&mut self, source: Source) -> Result<bool> {
         let Some(index) = self
             .publications
             .iter()
             .position(|publication| publication.source == source)
         else {
-            return Ok(());
+            return Ok(false);
         };
         let publication = self.publications.remove(index);
+        publication.track.stop();
         self.connection(PeerConnectionName::Publish)?
             .remove_sender(publication.sender)?;
-        publication.track.stop();
-        self.offer_publish().await
+        Ok(true)
     }
 
     async fn set_muted(&mut self, source: Source, mute: Mute) -> Result<()> {
-        let Some(publication) = self
+        match self.mute_locally(source, mute) {
+            Some(frame) => self.send(frame).await,
+            None => Ok(()),
+        }
+    }
+
+    fn mute_locally(&mut self, source: Source, mute: Mute) -> Option<ClientFrame> {
+        let publication = self
             .publications
             .iter_mut()
-            .find(|publication| publication.source == source)
-        else {
-            return Ok(());
-        };
+            .find(|publication| publication.source == source)?;
         match mute {
             Mute::Muted => publication.track.mute(),
             Mute::Unmuted => publication.track.unmute(),
         }
         publication.muted = mute == Mute::Muted;
         if !publication.announced {
-            return Ok(());
+            return None;
         }
-        let frame = track_frame(publication, self.publish.as_ref());
-        match frame {
-            Some(frame) => self.send(frame).await,
-            None => Ok(()),
-        }
+        track_frame(publication, self.publish.as_ref())
     }
 
     async fn send_layers(&mut self, layers: BTreeMap<ParticipantId, Quality>) -> Result<()> {
@@ -604,27 +669,42 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     }
 
     async fn on_dropped(&mut self, error: anyhow::Error) -> Result<Flow> {
-        let Some(admission) = self.resume_admission() else {
+        if self.resume_admission().is_none() {
             self.end(Some(format!(
                 "The call socket dropped and the call cannot be resumed: {error:#}"
             )));
             return Ok(Flow::Stop);
-        };
+        }
         log::warn!("The call socket dropped, resuming: {error:#}");
         if self.presence != Presence::Resuming {
             self.presence = Presence::Resuming;
             self.emit(CallEvent::Reconnecting);
         }
-        while let Some(delay) = RESUME_ATTEMPTS.get(self.resume_attempts) {
-            self.resume_attempts += 1;
-            (self.sleep)(*delay).await;
-            match self.signalling.open(admission.clone()).await {
-                Ok(()) => return Ok(Flow::Continue),
-                Err(error) => log::warn!("Resuming the call failed: {error:#}"),
+        Ok(self.schedule_resume())
+    }
+
+    fn schedule_resume(&mut self) -> Flow {
+        let Some(delay) = RESUME_ATTEMPTS.get(self.resume_attempts) else {
+            self.end(Some("The call could not be resumed within the resume window".into()));
+            return Flow::Stop;
+        };
+        self.resume_attempts += 1;
+        self.resume_timer = Some((self.sleep)(*delay));
+        Flow::Continue
+    }
+
+    async fn try_resume(&mut self) -> Result<Flow> {
+        let Some(admission) = self.resume_admission() else {
+            self.end(Some("The call cannot be resumed without a resume secret".into()));
+            return Ok(Flow::Stop);
+        };
+        match self.signalling.open(admission).await {
+            Ok(()) => Ok(Flow::Continue),
+            Err(error) => {
+                log::warn!("Resuming the call failed: {error:#}");
+                Ok(self.schedule_resume())
             }
         }
-        self.end(Some("The call could not be resumed within the resume window".into()));
-        Ok(Flow::Stop)
     }
 
     fn resume_admission(&self) -> Option<Admission> {
@@ -648,7 +728,7 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             publication.announced = false;
         }
         self.negotiation = PublishNegotiation::Idle;
-        if !self.publications.is_empty() {
+        if !self.publications.is_empty() || self.renegotiate {
             self.connection(PeerConnectionName::Publish)?.restart_ice();
             self.offer_publish().await?;
         }
@@ -767,6 +847,12 @@ mod tests {
     }
 
     type Shared = Rc<RefCell<Recorded>>;
+
+    #[derive(Clone, Copy)]
+    enum Backoff {
+        Instant,
+        Endless,
+    }
 
     #[derive(Clone, Copy)]
     enum Entry {
@@ -957,10 +1043,10 @@ mod tests {
 
     impl Harness {
         fn joined(resume_secret: Option<&str>) -> Result<Harness> {
-            Harness::entering(resume_secret, Entry::Direct)
+            Harness::entering(resume_secret, Entry::Direct, Backoff::Instant)
         }
 
-        fn entering(resume_secret: Option<&str>, entry: Entry) -> Result<Harness> {
+        fn entering(resume_secret: Option<&str>, entry: Entry, backoff: Backoff) -> Result<Harness> {
             let recorded = Shared::default();
             let (server, incoming) = mpsc::unbounded();
             let signalling = FakeSignalling {
@@ -973,7 +1059,10 @@ mod tests {
             let backend = FakeBackend {
                 recorded: recorded.clone(),
             };
-            let sleep: Sleep = Rc::new(|_| futures::future::ready(()).boxed_local());
+            let sleep: Sleep = match backoff {
+                Backoff::Instant => Rc::new(|_| futures::future::ready(()).boxed_local()),
+                Backoff::Endless => Rc::new(|_| futures::future::pending().boxed_local()),
+            };
             let (handle, events, session) = start(backend, signalling, sleep);
             let pool = LocalPool::new();
             let admission = Admission::Join { token: "token".into() };
@@ -1185,7 +1274,7 @@ mod tests {
     #[test]
     fn should_show_the_waiting_room_and_publish_what_was_asked_meanwhile_once_let_in() -> Result<()> {
         // given
-        let mut harness = Harness::entering(None, Entry::ThroughWaitingRoom)?;
+        let mut harness = Harness::entering(None, Entry::ThroughWaitingRoom, Backoff::Instant)?;
         harness.publish(Source::Microphone, FakeTrack::default())?;
         let frames_while_waiting = harness.frames();
 
@@ -1211,7 +1300,7 @@ mod tests {
     #[test]
     fn should_leave_from_the_waiting_room() -> Result<()> {
         // given
-        let mut harness = Harness::entering(None, Entry::ThroughWaitingRoom)?;
+        let mut harness = Harness::entering(None, Entry::ThroughWaitingRoom, Backoff::Instant)?;
 
         // when
         harness.handle.leave()?;
@@ -1302,6 +1391,46 @@ mod tests {
             harness.events(),
             vec!["joined".to_string(), "reconnecting".to_string(), "resumed".to_string()]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn should_mute_the_microphone_at_once_while_the_call_is_resuming() -> Result<()> {
+        // given
+        let mut harness = Harness::entering(Some("secret"), Entry::Direct, Backoff::Endless)?;
+        let microphone = FakeTrack::default();
+        harness.publish(Source::Microphone, microphone.clone())?;
+        harness.server_sends(publish_answer("answer 1"))?;
+        harness.socket_fails(Err(anyhow!("connection reset")))?;
+        let frames_before_mute = harness.frames();
+
+        // when
+        harness.handle.mute(Source::Microphone)?;
+        harness.settle();
+
+        // then
+        assert!(microphone.is_muted());
+        assert_eq!(harness.frames(), frames_before_mute);
+        assert_eq!(harness.events(), vec!["joined".to_string(), "reconnecting".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    fn should_leave_at_once_while_the_call_is_resuming() -> Result<()> {
+        // given
+        let mut harness = Harness::entering(Some("secret"), Entry::Direct, Backoff::Endless)?;
+        harness.socket_fails(Err(anyhow!("connection reset")))?;
+
+        // when
+        harness.handle.leave()?;
+        harness.settle();
+
+        // then
+        assert_eq!(
+            harness.events(),
+            vec!["joined".to_string(), "reconnecting".to_string(), "ended left".to_string()]
+        );
+        assert_eq!(harness.recorded.borrow().closed, 2);
         Ok(())
     }
 
