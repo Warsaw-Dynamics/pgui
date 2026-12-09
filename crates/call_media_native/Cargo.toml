@@ -1,0 +1,57 @@
+[package]
+name = "call_media_native"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+description = "Sovrain call media on libwebrtc for macOS, Windows, Linux and iOS"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/call_media_native.rs"
+doctest = false
+
+[[example]]
+name = "test_call"
+
+[dependencies]
+anyhow.workspace = true
+call_media.workspace = true
+cpal.workspace = true
+futures.workspace = true
+gpui = { workspace = true, features = ["screen-capture"] }
+log.workspace = true
+parking_lot.workspace = true
+smallvec.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+libwebrtc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+coreaudio-rs = { workspace = true, features = ["core_audio"] }
+dispatch2.workspace = true
+objc2.workspace = true
+objc2-av-foundation.workspace = true
+objc2-core-foundation = { workspace = true, features = ["CFDictionary", "CFNumber"] }
+objc2-core-media.workspace = true
+objc2-core-video = { workspace = true, features = ["CVBase", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVPixelBufferPool", "CVReturn"] }
+objc2-foundation.workspace = true
+
+[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+image.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies]
+scap.workspace = true
+
+[dev-dependencies]
+call_media = { workspace = true, features = ["test-signalling"] }
+env_logger.workspace = true
+serde_json.workspace = true
+gpui = { workspace = true, features = ["screen-capture"] }
+gpui_platform = { workspace = true, features = ["runtime_shaders"] }
+http_client.workspace = true
+reqwest_client.workspace = true
