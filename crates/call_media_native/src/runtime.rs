@@ -18,7 +18,9 @@ fn runtime() -> Result<&'static Runtime> {
         .thread_name("call-media-tokio")
         .enable_all()
         .build()
-        .context("The call media could not start its Tokio runtime for libwebrtc's video sources")?;
+        .context(
+            "The call media could not start its Tokio runtime for libwebrtc's video sources",
+        )?;
     Ok(RUNTIME.get_or_init(|| runtime))
 }
 

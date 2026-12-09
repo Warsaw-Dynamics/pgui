@@ -202,8 +202,13 @@ pub enum ServerFrame {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Admission {
-    Join { token: String },
-    Resume { participant: ParticipantId, secret: String },
+    Join {
+        token: String,
+    },
+    Resume {
+        participant: ParticipantId,
+        secret: String,
+    },
 }
 
 impl Admission {

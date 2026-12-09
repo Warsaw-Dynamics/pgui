@@ -63,13 +63,21 @@ mod tests {
     #[test]
     fn should_ask_for_the_smallest_layer_that_fills_a_tile() {
         // given
-        let tiles = [tile(320.0, 180.0), tile(640.0, 360.0), tile(1280.0, 720.0), tile(0.0, 0.0)];
+        let tiles = [
+            tile(320.0, 180.0),
+            tile(640.0, 360.0),
+            tile(1280.0, 720.0),
+            tile(0.0, 0.0),
+        ];
 
         // when
         let qualities: Vec<Quality> = tiles.into_iter().map(quality_for_tile).collect();
 
         // then
-        assert_eq!(qualities, vec![Quality::Low, Quality::Medium, Quality::High, Quality::Off]);
+        assert_eq!(
+            qualities,
+            vec![Quality::Low, Quality::Medium, Quality::High, Quality::Off]
+        );
     }
 
     #[test]
@@ -91,7 +99,10 @@ mod tests {
         let everyone = [shown.clone(), hidden.clone()];
 
         // when
-        let layers = wanted_layers(&everyone, [(&shown, tile(320.0, 180.0)), (&shown, tile(1280.0, 720.0))]);
+        let layers = wanted_layers(
+            &everyone,
+            [(&shown, tile(320.0, 180.0)), (&shown, tile(1280.0, 720.0))],
+        );
 
         // then
         assert_eq!(

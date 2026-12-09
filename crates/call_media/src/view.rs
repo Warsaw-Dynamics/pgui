@@ -9,8 +9,8 @@ use std::rc::Rc;
 use futures::StreamExt as _;
 use futures::stream::LocalBoxStream;
 use gpui::{
-    App, Bounds, Context, Empty, EventEmitter, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Task,
-    Window, canvas, div,
+    App, Bounds, Context, Empty, EventEmitter, IntoElement, ParentElement as _, Pixels, Render,
+    Styled as _, Task, Window, canvas, div,
 };
 
 use crate::layers::TileSize;
@@ -37,7 +37,11 @@ pub struct VideoView {
 impl EventEmitter<VideoViewEvent> for VideoView {}
 
 impl VideoView {
-    pub fn new(frames: LocalBoxStream<'static, VideoFrame>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        frames: LocalBoxStream<'static, VideoFrame>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let receive_frames = cx.spawn_in(window, async move |this, cx| {
             let mut frames = frames;
             while let Some(frame) = frames.next().await {
@@ -102,7 +106,10 @@ impl VideoView {
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     fn frame_element(&mut self, frame: VideoFrame, window: &mut Window) -> gpui::AnyElement {
         use gpui::IntoElement as _;
-        let already_shown = self.shown_frames.last().is_some_and(|shown| shown.id == frame.id);
+        let already_shown = self
+            .shown_frames
+            .last()
+            .is_some_and(|shown| shown.id == frame.id);
         if !already_shown {
             self.shown_frames.push(frame.clone());
         }

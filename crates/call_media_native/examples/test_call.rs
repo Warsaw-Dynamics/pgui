@@ -13,16 +13,16 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use call_media::{
-    Admission, CallEvent, CallHandle, ConnectionState, ParticipantId, PeerConnectionName, Slot, Source,
-    TestSignalling, TileSize, VideoView, wanted_layers,
+    Admission, CallEvent, CallHandle, ConnectionState, ParticipantId, PeerConnectionName, Slot,
+    Source, TestSignalling, TileSize, VideoView, wanted_layers,
 };
 use call_media_native::audio::AudioStack;
 use call_media_native::peer_connection::NativeBackend;
 use call_media_native::{NativeLocalTrack, NativeRemoteTrack, camera, video};
 use futures::{FutureExt as _, StreamExt as _};
 use gpui::{
-    App, AppContext as _, AsyncApp, Bounds, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Task, WeakEntity, Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    App, AppContext as _, AsyncApp, Bounds, Context, Entity, IntoElement, ParentElement as _,
+    Render, Styled as _, Task, WeakEntity, Window, WindowBounds, WindowOptions, div, px, rgb, size,
 };
 use gpui_platform::application;
 use libwebrtc::peer_connection_factory::PeerConnectionFactory;
@@ -79,9 +79,15 @@ fn options() -> Result<Options> {
             "--screen" => options.screen = ScreenChoice::Shared,
             "--seconds" => {
                 let seconds = arguments.next().context("--seconds needs a number")?;
-                options.seconds = Some(seconds.parse().context("--seconds needs a whole number of seconds")?);
+                options.seconds = Some(
+                    seconds
+                        .parse()
+                        .context("--seconds needs a whole number of seconds")?,
+                );
             }
-            other => bail!("Unknown argument '{other}'; use --server, --call, --pattern, --tone, --screen, --seconds"),
+            other => bail!(
+                "Unknown argument '{other}'; use --server, --call, --pattern, --tone, --screen, --seconds"
+            ),
         }
     }
     Ok(options)
@@ -107,12 +113,22 @@ struct TestCall {
 }
 
 impl TestCall {
-    fn on_event(&mut self, event: CallEvent<NativeRemoteTrack>, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_event(
+        &mut self,
+        event: CallEvent<NativeRemoteTrack>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
-            CallEvent::Joined(joined) | CallEvent::Resumed(joined) => self.participant = Some(joined.participant.0),
+            CallEvent::Joined(joined) | CallEvent::Resumed(joined) => {
+                self.participant = Some(joined.participant.0)
+            }
             CallEvent::Slots(slots) => self.slots = slots,
             CallEvent::Speaking(participants) => {
-                self.speaking = participants.into_iter().map(|participant| participant.0).collect()
+                self.speaking = participants
+                    .into_iter()
+                    .map(|participant| participant.0)
+                    .collect()
             }
             CallEvent::RemoteTrack {
                 mid,
@@ -120,10 +136,15 @@ impl TestCall {
             } => self.add_tile(mid, &track, window, cx),
             CallEvent::RemoteTrack { .. } => {}
             CallEvent::ConnectionState { pc, state } => {
-                self.states.insert(connection_name(pc).into(), connection_state_name(state).into());
+                self.states.insert(
+                    connection_name(pc).into(),
+                    connection_state_name(state).into(),
+                );
             }
             CallEvent::Refused { code, message } => self.errors.push(format!("{code}: {message}")),
-            CallEvent::AudioPlaybackFailed { mid, reason } => self.errors.push(format!("audio {mid}: {reason}")),
+            CallEvent::AudioPlaybackFailed { mid, reason } => {
+                self.errors.push(format!("audio {mid}: {reason}"))
+            }
             CallEvent::Ended { reason } => self.ended = Some(reason),
             CallEvent::WaitingRoom { .. }
             | CallEvent::Reconnecting
@@ -156,14 +177,20 @@ impl TestCall {
     }
 
     fn participant_of(&self, mid: &str) -> Option<&Slot> {
-        self.slots.iter().find(|slot| slot.mid == mid && slot.participant.is_some())
+        self.slots
+            .iter()
+            .find(|slot| slot.mid == mid && slot.participant.is_some())
     }
 
     fn ask_for_layers(&mut self, cx: &App) {
         let Some(handle) = &self.handle else {
             return;
         };
-        for slot in self.slots.iter().filter(|slot| slot.source == Some(Source::Camera)) {
+        for slot in self
+            .slots
+            .iter()
+            .filter(|slot| slot.source == Some(Source::Camera))
+        {
             let Some(participant) = &slot.participant else {
                 continue;
             };
@@ -172,14 +199,19 @@ impl TestCall {
                 .iter()
                 .find(|tile| tile.mid == slot.mid)
                 .and_then(|tile| tile.view.read(cx).painted_size());
-            let known = self.camera_tiles.entry(participant.clone()).or_insert(UNPAINTED_TILE);
+            let known = self
+                .camera_tiles
+                .entry(participant.clone())
+                .or_insert(UNPAINTED_TILE);
             if let Some(size) = painted {
                 *known = size;
             }
         }
         let layers = wanted_layers(
             self.camera_tiles.keys(),
-            self.camera_tiles.iter().map(|(participant, size)| (participant, *size)),
+            self.camera_tiles
+                .iter()
+                .map(|(participant, size)| (participant, *size)),
         );
         if let Err(error) = handle.want_layers(layers) {
             log::warn!("{error:#}");
@@ -229,12 +261,22 @@ impl Render for TestCall {
             self.participant.clone().unwrap_or_else(|| "joining".into()),
             self.states,
             self.speaking,
-            self.ended.as_ref().map(|reason| format!(" | ended: {reason}")).unwrap_or_default()
+            self.ended
+                .as_ref()
+                .map(|reason| format!(" | ended: {reason}"))
+                .unwrap_or_default()
         );
         let tiles = self.tiles.iter().map(|tile| {
             let label = self
                 .participant_of(&tile.mid)
-                .map(|slot| format!("{} {:?} {:?}", slot.participant.clone().map(|p| p.0).unwrap_or_default(), slot.source, slot.quality))
+                .map(|slot| {
+                    format!(
+                        "{} {:?} {:?}",
+                        slot.participant.clone().map(|p| p.0).unwrap_or_default(),
+                        slot.source,
+                        slot.quality
+                    )
+                })
                 .unwrap_or_else(|| format!("mid {} (empty)", tile.mid));
             div()
                 .flex()
@@ -274,7 +316,10 @@ async fn camera_track(
     factory: &PeerConnectionFactory,
     executor: &gpui::BackgroundExecutor,
 ) -> Option<NativeLocalTrack> {
-    let resolution = VideoResolution { width: 1280, height: 720 };
+    let resolution = VideoResolution {
+        width: 1280,
+        height: 720,
+    };
     if options.camera == CameraChoice::Device {
         match camera::open_camera(factory, None).await {
             Ok(track) => return Some(track),
@@ -305,7 +350,10 @@ async fn local_tracks(
         tracks.push((Source::Camera, camera));
     }
     if options.screen == ScreenChoice::Shared {
-        let resolution = VideoResolution { width: 1920, height: 1080 };
+        let resolution = VideoResolution {
+            width: 1920,
+            height: 1080,
+        };
         if let Some(screen) = test_pattern(factory, executor, resolution, "screen") {
             tracks.push((Source::Screen, screen));
         }
@@ -328,7 +376,12 @@ impl TestCall {
         let seconds = options.seconds;
         let (handle, mut events, session) = call_media::start(backend, signalling, sleep);
         let run = cx.spawn(async move |this, cx| {
-            if let Err(error) = session.run(Admission::Join { token: String::new() }).await {
+            if let Err(error) = session
+                .run(Admission::Join {
+                    token: String::new(),
+                })
+                .await
+            {
                 let recorded = this.update(cx, |this, cx| {
                     this.errors.push(format!("{error:#}"));
                     cx.notify();
@@ -340,7 +393,10 @@ impl TestCall {
         });
         let receive = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = events.next().await {
-                if this.update_in(cx, |this, window, cx| this.on_event(event, window, cx)).is_err() {
+                if this
+                    .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -396,7 +452,9 @@ async fn leave_and_quit(this: &WeakEntity<TestCall>, cx: &mut AsyncApp) {
     if let Ok(Some(Err(error))) = left {
         log::warn!("{error:#}");
     }
-    cx.background_executor().timer(Duration::from_millis(500)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(500))
+        .await;
     cx.update(|cx| cx.quit());
 }
 

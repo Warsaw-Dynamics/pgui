@@ -36,7 +36,11 @@ struct JoinAnswer {
 }
 
 impl TestSignalling {
-    pub fn new(http: Arc<dyn HttpClient>, base_url: impl Into<String>, call: impl Into<String>) -> TestSignalling {
+    pub fn new(
+        http: Arc<dyn HttpClient>,
+        base_url: impl Into<String>,
+        call: impl Into<String>,
+    ) -> TestSignalling {
         TestSignalling {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -63,7 +67,9 @@ impl Signalling for TestSignalling {
         let this = self.clone();
         async move {
             if let Admission::Resume { .. } = admission {
-                bail!("The test signalling of the media server cannot resume a call; join it again");
+                bail!(
+                    "The test signalling of the media server cannot resume a call; join it again"
+                );
             }
             let url = format!("{}/_test/media/calls/{}/join", this.base_url, this.call);
             let body = successful(post(&this.http, &url, b"{}".to_vec()).await?, &url)?;
@@ -86,7 +92,8 @@ impl Signalling for TestSignalling {
     fn send(&self, frame: ClientFrame) -> LocalBoxFuture<'static, Result<()>> {
         let this = self.clone();
         async move {
-            let body = serde_json::to_vec(&frame).context("A client frame could not be written as JSON")?;
+            let body = serde_json::to_vec(&frame)
+                .context("A client frame could not be written as JSON")?;
             let url = this.frames_url()?;
             let answer = post(&this.http, &url, body).await?;
             if let Some(refusal) = refusal(&answer) {
@@ -108,8 +115,9 @@ impl Signalling for TestSignalling {
                 }
                 let url = this.frames_url()?;
                 let batch = successful(get(&this.http, &url).await?, &url)?;
-                let frames: Vec<ServerFrame> = serde_json::from_slice(&batch)
-                    .context("The media server's test frames are not a JSON array of server frames")?;
+                let frames: Vec<ServerFrame> = serde_json::from_slice(&batch).context(
+                    "The media server's test frames are not a JSON array of server frames",
+                )?;
                 this.state.borrow_mut().waiting.extend(frames);
             }
         }
@@ -162,7 +170,11 @@ async fn get(http: &Arc<dyn HttpClient>, url: &str) -> Result<Answer> {
     exchange(http, request, url).await
 }
 
-async fn exchange(http: &Arc<dyn HttpClient>, request: Request<AsyncBody>, url: &str) -> Result<Answer> {
+async fn exchange(
+    http: &Arc<dyn HttpClient>,
+    request: Request<AsyncBody>,
+    url: &str,
+) -> Result<Answer> {
     let mut response = http
         .send(request)
         .await

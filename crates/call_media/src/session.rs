@@ -20,10 +20,13 @@ use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::future::{self, Either, LocalBoxFuture};
 use futures::stream::{self, LocalBoxStream};
 
-use crate::backend::{ConnectionEvent, ConnectionState, LocalTrack, MediaBackend, PeerConnection, SendParameters, SenderId};
+use crate::backend::{
+    ConnectionEvent, ConnectionState, LocalTrack, MediaBackend, PeerConnection, SendParameters,
+    SenderId,
+};
 use crate::signalling::{
-    Admission, ClientFrame, IceServer, Joined, ParticipantId, PeerConnectionName, Quality, ServerFrame, Signalling, Slot,
-    Source,
+    Admission, ClientFrame, IceServer, Joined, ParticipantId, PeerConnectionName, Quality,
+    ServerFrame, Signalling, Slot, Source,
 };
 
 const RESUME_ATTEMPTS: [Duration; 6] = [
@@ -247,9 +250,14 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             .context("A call session runs once; start a new one to join again")?;
         let (connection_events, connection_receiver) = mpsc::unbounded();
         let mut frames = self.frames();
-        let mut local = stream::select(commands.map(Input::Command), connection_receiver.map(Input::Connection))
-            .boxed_local();
-        let outcome = self.attend(admission, &mut frames, &mut local, connection_events).await;
+        let mut local = stream::select(
+            commands.map(Input::Command),
+            connection_receiver.map(Input::Connection),
+        )
+        .boxed_local();
+        let outcome = self
+            .attend(admission, &mut frames, &mut local, connection_events)
+            .await;
         if let Err(error) = &outcome {
             self.emit(CallEvent::Ended {
                 reason: format!("The call stopped on an error: {error:#}"),
@@ -300,7 +308,9 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
                 }
                 Input::Frame(Ok(None)) => break,
                 Input::Frame(Err(error)) => {
-                    return Err(error.context("The call socket failed before the call let this participant in"));
+                    return Err(error.context(
+                        "The call socket failed before the call let this participant in",
+                    ));
                 }
                 Input::Command(Command::Leave) => {
                     self.leave().await;
@@ -321,12 +331,18 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
                 self.end(reason);
                 return Ok(Flow::Stop);
             }
-            other => log::debug!("A {other:?} frame arrived before the call let this participant in and was skipped"),
+            other => log::debug!(
+                "A {other:?} frame arrived before the call let this participant in and was skipped"
+            ),
         }
         Ok(Flow::Continue)
     }
 
-    async fn drive(&mut self, frames: &mut Frames, local: &mut Inputs<B::LocalTrack, B::RemoteTrack>) -> Result<()> {
+    async fn drive(
+        &mut self,
+        frames: &mut Frames,
+        local: &mut Inputs<B::LocalTrack, B::RemoteTrack>,
+    ) -> Result<()> {
         loop {
             let flow = match self.next(frames, local).await {
                 Next::Input(input) => self.handle(input).await?,
@@ -389,12 +405,14 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         ice_servers: &[IceServer],
         events: UnboundedSender<ConnectionEvent<B::RemoteTrack>>,
     ) -> Result<()> {
-        let subscribe = self
-            .backend
-            .create_connection(PeerConnectionName::Subscribe, ice_servers, events.clone())?;
-        let publish = self
-            .backend
-            .create_connection(PeerConnectionName::Publish, ice_servers, events)?;
+        let subscribe = self.backend.create_connection(
+            PeerConnectionName::Subscribe,
+            ice_servers,
+            events.clone(),
+        )?;
+        let publish =
+            self.backend
+                .create_connection(PeerConnectionName::Publish, ice_servers, events)?;
         self.subscribe = Some(subscribe);
         self.publish = Some(publish);
         Ok(())
@@ -409,7 +427,9 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
                 self.leave().await;
                 Ok(Flow::Stop)
             }
-            input if self.presence == Presence::Resuming => self.on_input_while_resuming(input).await,
+            input if self.presence == Presence::Resuming => {
+                self.on_input_while_resuming(input).await
+            }
             Input::Command(command) => self.on_command(command).await,
             Input::Connection(event) => self.on_connection_event(event).await,
         };
@@ -430,9 +450,13 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
                 sdp,
             } => self.accept_publish_answer(sdp).await?,
             ServerFrame::Offer { pc, .. } | ServerFrame::Answer { pc, .. } => {
-                log::warn!("The media server sent an offer or answer for the {pc:?} connection, which is not its side")
+                log::warn!(
+                    "The media server sent an offer or answer for the {pc:?} connection, which is not its side"
+                )
             }
-            ServerFrame::Candidate { pc, candidate } => self.connection(pc)?.add_candidate(candidate).await?,
+            ServerFrame::Candidate { pc, candidate } => {
+                self.connection(pc)?.add_candidate(candidate).await?
+            }
             ServerFrame::Slots { slots } => self.emit(CallEvent::Slots(slots)),
             ServerFrame::Speaking { participants } => self.emit(CallEvent::Speaking(participants)),
             ServerFrame::Participant { change } => self.emit(CallEvent::Participant(change)),
@@ -468,11 +492,20 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         Ok(Flow::Continue)
     }
 
-    async fn on_connection_event(&mut self, event: ConnectionEvent<B::RemoteTrack>) -> Result<Flow> {
+    async fn on_connection_event(
+        &mut self,
+        event: ConnectionEvent<B::RemoteTrack>,
+    ) -> Result<Flow> {
         match event {
-            ConnectionEvent::Candidate { pc, candidate } => self.send(ClientFrame::Candidate { pc, candidate }).await?,
-            ConnectionEvent::State { pc, state } => self.emit(CallEvent::ConnectionState { pc, state }),
-            ConnectionEvent::Track { mid, track } => self.emit(CallEvent::RemoteTrack { mid, track }),
+            ConnectionEvent::Candidate { pc, candidate } => {
+                self.send(ClientFrame::Candidate { pc, candidate }).await?
+            }
+            ConnectionEvent::State { pc, state } => {
+                self.emit(CallEvent::ConnectionState { pc, state })
+            }
+            ConnectionEvent::Track { mid, track } => {
+                self.emit(CallEvent::RemoteTrack { mid, track })
+            }
             ConnectionEvent::AudioPlaybackFailed { mid, reason } => {
                 self.emit(CallEvent::AudioPlaybackFailed { mid, reason })
             }
@@ -480,7 +513,10 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         Ok(Flow::Continue)
     }
 
-    async fn on_input_while_resuming(&mut self, input: Input<B::LocalTrack, B::RemoteTrack>) -> Result<Flow> {
+    async fn on_input_while_resuming(
+        &mut self,
+        input: Input<B::LocalTrack, B::RemoteTrack>,
+    ) -> Result<Flow> {
         match input {
             Input::Command(Command::Mute(source)) => {
                 self.mute_locally(source, Mute::Muted);
@@ -498,10 +534,12 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
                     self.renegotiate = true;
                 }
             }
-            Input::Command(Command::Replace { source, track }) => self.replace_publication(source, track).await?,
-            Input::Connection(ConnectionEvent::Candidate { .. }) | Input::Command(_) | Input::Frame(_) => {
-                self.held.push(input)
+            Input::Command(Command::Replace { source, track }) => {
+                self.replace_publication(source, track).await?
             }
+            Input::Connection(ConnectionEvent::Candidate { .. })
+            | Input::Command(_)
+            | Input::Frame(_) => self.held.push(input),
             Input::Connection(event) => return self.on_connection_event(event).await,
         }
         Ok(Flow::Continue)
@@ -525,7 +563,10 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         Ok(Flow::Continue)
     }
 
-    async fn on_muted_by(&mut self, details: serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    async fn on_muted_by(
+        &mut self,
+        details: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<()> {
         let source = muted_source(&details);
         self.set_muted(source, Mute::Muted).await?;
         self.emit(CallEvent::MutedBy { source, details });
@@ -533,7 +574,10 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     }
 
     async fn answer_subscribe(&mut self, offer: String) -> Result<()> {
-        let sdp = self.connection(PeerConnectionName::Subscribe)?.answer(offer).await?;
+        let sdp = self
+            .connection(PeerConnectionName::Subscribe)?
+            .answer(offer)
+            .await?;
         self.send(ClientFrame::Answer {
             pc: PeerConnectionName::Subscribe,
             sdp,
@@ -542,7 +586,9 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     }
 
     async fn accept_publish_answer(&mut self, sdp: String) -> Result<()> {
-        self.connection(PeerConnectionName::Publish)?.accept_answer(sdp).await?;
+        self.connection(PeerConnectionName::Publish)?
+            .accept_answer(sdp)
+            .await?;
         self.negotiation = PublishNegotiation::Idle;
         if self.renegotiate {
             self.offer_publish().await?;
@@ -557,8 +603,16 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         Ok(())
     }
 
-    async fn add_publication_locally(&mut self, source: Source, track: B::LocalTrack) -> Result<bool> {
-        if self.publications.iter().any(|publication| publication.source == source) {
+    async fn add_publication_locally(
+        &mut self,
+        source: Source,
+        track: B::LocalTrack,
+    ) -> Result<bool> {
+        if self
+            .publications
+            .iter()
+            .any(|publication| publication.source == source)
+        {
             self.replace_publication(source, track).await?;
             return Ok(false);
         }
@@ -576,7 +630,10 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     }
 
     async fn replace_publication(&mut self, source: Source, track: B::LocalTrack) -> Result<()> {
-        let publish = self.publish.as_ref().context("The publish connection is not open yet")?;
+        let publish = self
+            .publish
+            .as_ref()
+            .context("The publish connection is not open yet")?;
         let publication = self
             .publications
             .iter_mut()
@@ -585,7 +642,9 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
         if publication.muted {
             track.mute();
         }
-        publish.replace_sender_track(publication.sender, &track).await?;
+        publish
+            .replace_sender_track(publication.sender, &track)
+            .await?;
         publication.track.stop();
         publication.track = track;
         Ok(())
@@ -656,7 +715,10 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             return Ok(());
         }
         self.renegotiate = false;
-        let publish = self.publish.as_ref().context("The publish connection is not open yet")?;
+        let publish = self
+            .publish
+            .as_ref()
+            .context("The publish connection is not open yet")?;
         let sdp = publish.create_offer().await?;
         for frame in self.unannounced_track_frames() {
             self.send(frame).await?;
@@ -672,7 +734,11 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     fn unannounced_track_frames(&mut self) -> Vec<ClientFrame> {
         let publish = self.publish.as_ref();
         let mut frames = Vec::new();
-        for publication in self.publications.iter_mut().filter(|publication| !publication.announced) {
+        for publication in self
+            .publications
+            .iter_mut()
+            .filter(|publication| !publication.announced)
+        {
             if let Some(frame) = track_frame(publication, publish) {
                 publication.announced = true;
                 frames.push(frame);
@@ -698,7 +764,9 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
 
     fn schedule_resume(&mut self) -> Flow {
         let Some(delay) = RESUME_ATTEMPTS.get(self.resume_attempts) else {
-            self.end(Some("The call could not be resumed within the resume window".into()));
+            self.end(Some(
+                "The call could not be resumed within the resume window".into(),
+            ));
             return Flow::Stop;
         };
         self.resume_attempts += 1;
@@ -708,7 +776,9 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
 
     async fn try_resume(&mut self) -> Result<Flow> {
         let Some(admission) = self.resume_admission() else {
-            self.end(Some("The call cannot be resumed without a resume secret".into()));
+            self.end(Some(
+                "The call cannot be resumed without a resume secret".into(),
+            ));
             return Ok(Flow::Stop);
         };
         match self.signalling.open(admission).await {
@@ -730,7 +800,9 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
 
     async fn on_resumed(&mut self, joined: Joined) -> Result<Flow> {
         if self.presence != Presence::Resuming {
-            log::warn!("The media server confirmed a resume this client did not ask for; it was skipped");
+            log::warn!(
+                "The media server confirmed a resume this client did not ask for; it was skipped"
+            );
             return Ok(Flow::Continue);
         }
         self.presence = Presence::InCall;
@@ -786,11 +858,16 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             publication.track.stop();
         }
         for input in self.held.drain(..) {
-            if let Input::Command(Command::Publish { track, .. } | Command::Replace { track, .. }) = input {
+            if let Input::Command(Command::Publish { track, .. } | Command::Replace { track, .. }) =
+                input
+            {
                 track.stop();
             }
         }
-        for connection in [self.publish.take(), self.subscribe.take()].into_iter().flatten() {
+        for connection in [self.publish.take(), self.subscribe.take()]
+            .into_iter()
+            .flatten()
+        {
             connection.close();
         }
     }
@@ -815,7 +892,9 @@ fn muted_source(details: &serde_json::Map<String, serde_json::Value>) -> Source 
     match serde_json::from_value(value.clone()) {
         Ok(source) => source,
         Err(error) => {
-            log::warn!("A host muted a source this client does not know ({value}), so the microphone is muted: {error}");
+            log::warn!(
+                "A host muted a source this client does not know ({value}), so the microphone is muted: {error}"
+            );
             Source::Microphone
         }
     }
@@ -927,7 +1006,8 @@ mod tests {
         fn next_frame(&self) -> LocalBoxFuture<'static, Result<Option<ServerFrame>>> {
             let incoming = self.incoming.clone();
             async move {
-                let next = incoming.borrow_mut().next().await;
+                let next =
+                    futures::future::poll_fn(|cx| incoming.borrow_mut().poll_next_unpin(cx)).await;
                 next.unwrap_or(Ok(None))
             }
             .boxed_local()
@@ -1003,7 +1083,11 @@ mod tests {
             Ok(sender)
         }
 
-        fn replace_sender_track(&self, _sender: SenderId, _track: &FakeTrack) -> LocalBoxFuture<'static, Result<()>> {
+        fn replace_sender_track(
+            &self,
+            _sender: SenderId,
+            _track: &FakeTrack,
+        ) -> LocalBoxFuture<'static, Result<()>> {
             futures::future::ready(Ok(())).boxed_local()
         }
 
@@ -1059,7 +1143,11 @@ mod tests {
             Harness::entering(resume_secret, Entry::Direct, Backoff::Instant)
         }
 
-        fn entering(resume_secret: Option<&str>, entry: Entry, backoff: Backoff) -> Result<Harness> {
+        fn entering(
+            resume_secret: Option<&str>,
+            entry: Entry,
+            backoff: Backoff,
+        ) -> Result<Harness> {
             let recorded = Shared::default();
             let (server, incoming) = mpsc::unbounded();
             let signalling = FakeSignalling {
@@ -1078,7 +1166,9 @@ mod tests {
             };
             let (handle, events, session) = start(backend, signalling, sleep);
             let pool = LocalPool::new();
-            let admission = Admission::Join { token: "token".into() };
+            let admission = Admission::Join {
+                token: "token".into(),
+            };
             pool.spawner().spawn_local(async move {
                 if let Err(error) = session.run(admission).await {
                     log::error!("{error:#}");
@@ -1133,7 +1223,9 @@ mod tests {
     fn event_name(event: &CallEvent<()>) -> String {
         match event {
             CallEvent::Joined(_) => "joined".into(),
-            CallEvent::WaitingRoom { topic } => format!("waiting room {}", topic.clone().unwrap_or_default()),
+            CallEvent::WaitingRoom { topic } => {
+                format!("waiting room {}", topic.clone().unwrap_or_default())
+            }
             CallEvent::Reconnecting => "reconnecting".into(),
             CallEvent::Resumed(_) => "resumed".into(),
             CallEvent::Slots(slots) => format!("slots {}", slots.len()),
@@ -1204,14 +1296,19 @@ mod tests {
     }
 
     #[test]
-    fn should_keep_one_publish_offer_in_flight_and_fold_later_changes_into_the_next() -> Result<()> {
+    fn should_keep_one_publish_offer_in_flight_and_fold_later_changes_into_the_next() -> Result<()>
+    {
         // given
         let mut harness = Harness::joined(None)?;
         harness.publish(Source::Microphone, FakeTrack::default())?;
 
         // when
-        harness.handle.publish(Source::Camera, FakeTrack::default())?;
-        harness.handle.publish(Source::Screen, FakeTrack::default())?;
+        harness
+            .handle
+            .publish(Source::Camera, FakeTrack::default())?;
+        harness
+            .handle
+            .publish(Source::Screen, FakeTrack::default())?;
         harness.settle();
         let offers_before_answer = harness.recorded.borrow().offers;
         harness.server_sends(publish_answer("answer 1"))?;
@@ -1219,13 +1316,17 @@ mod tests {
         // then
         assert_eq!(offers_before_answer, 1);
         assert_eq!(harness.recorded.borrow().offers, 2);
-        assert_eq!(harness.recorded.borrow().accepted, vec!["answer 1".to_string()]);
+        assert_eq!(
+            harness.recorded.borrow().accepted,
+            vec!["answer 1".to_string()]
+        );
         assert_eq!(harness.frames().last(), Some(&publish_offer("offer 2")));
         Ok(())
     }
 
     #[test]
-    fn should_send_a_track_frame_without_renegotiating_when_a_published_source_is_muted() -> Result<()> {
+    fn should_send_a_track_frame_without_renegotiating_when_a_published_source_is_muted()
+    -> Result<()> {
         // given
         let mut harness = Harness::joined(None)?;
         harness.publish(Source::Camera, FakeTrack::default())?;
@@ -1259,7 +1360,9 @@ mod tests {
         harness.settle();
 
         // when
-        harness.handle.replace(Source::Microphone, second_microphone.clone())?;
+        harness
+            .handle
+            .replace(Source::Microphone, second_microphone.clone())?;
         harness.settle();
 
         // then
@@ -1285,7 +1388,8 @@ mod tests {
     }
 
     #[test]
-    fn should_show_the_waiting_room_and_publish_what_was_asked_meanwhile_once_let_in() -> Result<()> {
+    fn should_show_the_waiting_room_and_publish_what_was_asked_meanwhile_once_let_in() -> Result<()>
+    {
         // given
         let mut harness = Harness::entering(None, Entry::ThroughWaitingRoom, Backoff::Instant)?;
         harness.publish(Source::Microphone, FakeTrack::default())?;
@@ -1323,7 +1427,10 @@ mod tests {
         assert_eq!(harness.frames(), vec![ClientFrame::Leave]);
         assert_eq!(
             harness.events(),
-            vec!["waiting room Planning".to_string(), "ended left".to_string()]
+            vec![
+                "waiting room Planning".to_string(),
+                "ended left".to_string()
+            ]
         );
         Ok(())
     }
@@ -1339,13 +1446,17 @@ mod tests {
         })?;
 
         // then
-        assert_eq!(harness.events(), vec!["joined".to_string(), "ended ended".to_string()]);
+        assert_eq!(
+            harness.events(),
+            vec!["joined".to_string(), "ended ended".to_string()]
+        );
         assert_eq!(harness.recorded.borrow().closed, 2);
         Ok(())
     }
 
     #[test]
-    fn should_stop_published_tracks_and_close_both_connections_when_the_session_task_is_dropped() -> Result<()> {
+    fn should_stop_published_tracks_and_close_both_connections_when_the_session_task_is_dropped()
+    -> Result<()> {
         // given
         let mut harness = Harness::joined(None)?;
         let camera = FakeTrack::default();
@@ -1361,7 +1472,8 @@ mod tests {
     }
 
     #[test]
-    fn should_resume_with_the_secret_and_restart_publish_ice_after_the_socket_drops() -> Result<()> {
+    fn should_resume_with_the_secret_and_restart_publish_ice_after_the_socket_drops() -> Result<()>
+    {
         // given
         let mut harness = Harness::joined(Some("secret"))?;
         harness.publish(Source::Microphone, FakeTrack::default())?;
@@ -1382,7 +1494,11 @@ mod tests {
         assert_eq!(harness.frames().last(), Some(&publish_offer("offer 2")));
         assert_eq!(
             harness.events(),
-            vec!["joined".to_string(), "reconnecting".to_string(), "resumed".to_string()]
+            vec![
+                "joined".to_string(),
+                "reconnecting".to_string(),
+                "resumed".to_string()
+            ]
         );
         Ok(())
     }
@@ -1402,7 +1518,11 @@ mod tests {
         assert_eq!(harness.frames(), vec![ClientFrame::Layers { layers }]);
         assert_eq!(
             harness.events(),
-            vec!["joined".to_string(), "reconnecting".to_string(), "resumed".to_string()]
+            vec![
+                "joined".to_string(),
+                "reconnecting".to_string(),
+                "resumed".to_string()
+            ]
         );
         Ok(())
     }
@@ -1424,7 +1544,10 @@ mod tests {
         // then
         assert!(microphone.is_muted());
         assert_eq!(harness.frames(), frames_before_mute);
-        assert_eq!(harness.events(), vec!["joined".to_string(), "reconnecting".to_string()]);
+        assert_eq!(
+            harness.events(),
+            vec!["joined".to_string(), "reconnecting".to_string()]
+        );
         Ok(())
     }
 
@@ -1434,10 +1557,15 @@ mod tests {
         let mut harness = Harness::joined(Some("secret"))?;
         let microphone = FakeTrack::default();
         harness.recorded.borrow_mut().failing_sends = 1;
-        harness.handle.want_layers(BTreeMap::from([(ParticipantId("p_2".into()), Quality::Low)]))?;
+        harness.handle.want_layers(BTreeMap::from([(
+            ParticipantId("p_2".into()),
+            Quality::Low,
+        )]))?;
 
         // when
-        harness.handle.publish(Source::Microphone, microphone.clone())?;
+        harness
+            .handle
+            .publish(Source::Microphone, microphone.clone())?;
         harness.handle.mute(Source::Microphone)?;
         harness.settle();
 
@@ -1464,7 +1592,11 @@ mod tests {
         // then
         assert_eq!(
             harness.events(),
-            vec!["joined".to_string(), "reconnecting".to_string(), "ended left".to_string()]
+            vec![
+                "joined".to_string(),
+                "reconnecting".to_string(),
+                "ended left".to_string()
+            ]
         );
         assert_eq!(harness.recorded.borrow().closed, 2);
         Ok(())
@@ -1525,7 +1657,10 @@ mod tests {
 
         // when
         harness.server_sends(ServerFrame::MutedBy {
-            details: serde_json::Map::from_iter([("by".to_string(), serde_json::Value::from("p_3"))]),
+            details: serde_json::Map::from_iter([(
+                "by".to_string(),
+                serde_json::Value::from("p_3"),
+            )]),
         })?;
 
         // then
