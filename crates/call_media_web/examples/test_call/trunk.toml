@@ -1,0 +1,25 @@
+[build]
+filehash = false
+
+[watch]
+watch = [
+    ".",
+    "../../src",
+    "../../../call_media/src",
+    "../../../gpui/src",
+    "../../../gpui_platform/src",
+    "../../../gpui_web/src",
+    "../../../gpui_wgpu/src",
+]
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+open = false
+
+# Headers required for WebGPU / SharedArrayBuffer support.
+headers = { "Cross-Origin-Embedder-Policy" = "require-corp", "Cross-Origin-Opener-Policy" = "same-origin" }
+
+# The idp's test signalling (/_test/media) is proxied so it stays same-origin; point this at the idp you run.
+[[proxy]]
+backend = "http://127.0.0.1:8081/_test/"

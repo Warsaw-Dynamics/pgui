@@ -1,0 +1,33 @@
+[package]
+name = "call_media"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+description = "Sovrain call media: the transport-agnostic core of the signalling of calls and the peer connections behind it"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/call_media.rs"
+doctest = false
+
+[features]
+test-signalling = ["dep:http_client"]
+
+[dependencies]
+anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
+http_client = { workspace = true, optional = true }
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation.workspace = true
+objc2-core-video.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
