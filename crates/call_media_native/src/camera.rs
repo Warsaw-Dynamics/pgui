@@ -32,13 +32,16 @@ mod macos {
     use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
     use objc2::{AnyThread, DefinedClass, define_class, msg_send};
     use objc2_av_foundation::{
-        AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureOutput,
-        AVCaptureSession, AVCaptureSessionPreset1280x720, AVCaptureVideoDataOutput,
-        AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaType, AVMediaTypeVideo,
+        AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput,
+        AVCaptureOutput, AVCaptureSession, AVCaptureSessionPreset1280x720,
+        AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaType,
+        AVMediaTypeVideo,
     };
     use objc2_core_foundation::CFRetained;
     use objc2_core_media::{CMSampleBuffer, CMTime};
-    use objc2_core_video::{kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange};
+    use objc2_core_video::{
+        kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+    };
     use objc2_foundation::{NSDictionary, NSNumber, NSString};
     use parking_lot::Mutex;
 
@@ -93,11 +96,14 @@ mod macos {
     }
 
     fn access_refused() -> anyhow::Error {
-        anyhow!("Camera access was refused; allow Sovrain in System Settings > Privacy & Security > Camera and join again")
+        anyhow!(
+            "Camera access was refused; allow Sovrain in System Settings > Privacy & Security > Camera and join again"
+        )
     }
 
     async fn ensure_camera_access() -> Result<()> {
-        let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(video_media_type()?) };
+        let status =
+            unsafe { AVCaptureDevice::authorizationStatusForMediaType(video_media_type()?) };
         if status == AVAuthorizationStatus::Authorized {
             return Ok(());
         }
@@ -107,7 +113,11 @@ mod macos {
         let granted = request_camera_access()?.await.context(
             "The camera permission prompt closed without an answer; join again to be asked again",
         )?;
-        if granted { Ok(()) } else { Err(access_refused()) }
+        if granted {
+            Ok(())
+        } else {
+            Err(access_refused())
+        }
     }
 
     fn request_camera_access() -> Result<oneshot::Receiver<bool>> {
@@ -118,10 +128,14 @@ mod macos {
             if let Some(sender) = sender.lock().take()
                 && sender.send(granted.as_bool()).is_err()
             {
-                log::info!("The camera permission answer arrived after the camera was no longer wanted");
+                log::info!(
+                    "The camera permission answer arrived after the camera was no longer wanted"
+                );
             }
         });
-        unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &handler) };
+        unsafe {
+            AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &handler)
+        };
         Ok(receiver)
     }
 
@@ -159,7 +173,10 @@ mod macos {
         let queue = DispatchQueue::new("call_media_native.camera", DispatchQueueAttr::SERIAL);
         let delegate = CameraOutput::new(source);
         unsafe {
-            output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), Some(&queue));
+            output.setSampleBufferDelegate_queue(
+                Some(ProtocolObject::from_ref(&*delegate)),
+                Some(&queue),
+            );
         }
         let session = unsafe { AVCaptureSession::new() };
         let capture = CameraCapture {
@@ -178,7 +195,9 @@ mod macos {
     fn capture_device(device_id: Option<&str>) -> Result<Retained<AVCaptureDevice>> {
         match device_id {
             Some(id) => unsafe { AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(id)) }
-                .context("The chosen camera is no longer connected; pick another camera and join again"),
+                .context(
+                    "The chosen camera is no longer connected; pick another camera and join again",
+                ),
             None => unsafe { AVCaptureDevice::defaultDeviceWithMediaType(video_media_type()?) }
                 .context("No camera was found; connect a camera and join again"),
         }
@@ -186,16 +205,22 @@ mod macos {
 
     fn configure_output(output: &AVCaptureVideoDataOutput) {
         let pixel_format_key: &NSString = unsafe { kCVPixelBufferPixelFormatTypeKey }.as_ref();
-        let pixel_format = NSNumber::numberWithUnsignedInt(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+        let pixel_format =
+            NSNumber::numberWithUnsignedInt(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
         let pixel_format: &AnyObject = &pixel_format;
-        let settings = NSDictionary::<NSString, AnyObject>::from_slices(&[pixel_format_key], &[pixel_format]);
+        let settings =
+            NSDictionary::<NSString, AnyObject>::from_slices(&[pixel_format_key], &[pixel_format]);
         unsafe {
             output.setVideoSettings(Some(&settings));
             output.setAlwaysDiscardsLateVideoFrames(true);
         }
     }
 
-    fn add_input_and_output(capture: &CameraCapture, input: &AVCaptureDeviceInput, label: &str) -> Result<()> {
+    fn add_input_and_output(
+        capture: &CameraCapture,
+        input: &AVCaptureDeviceInput,
+        label: &str,
+    ) -> Result<()> {
         let session = &capture.session;
         let preset = unsafe { AVCaptureSessionPreset1280x720 };
         if unsafe { session.canSetSessionPreset(preset) } {
@@ -219,7 +244,10 @@ mod macos {
     fn limit_frame_rate(device: &AVCaptureDevice) {
         let supports_target_rate = unsafe { device.activeFormat().videoSupportedFrameRateRanges() }
             .iter()
-            .any(|range| unsafe { range.minFrameRate() <= FRAMES_PER_SECOND && FRAMES_PER_SECOND <= range.maxFrameRate() });
+            .any(|range| unsafe {
+                range.minFrameRate() <= FRAMES_PER_SECOND
+                    && FRAMES_PER_SECOND <= range.maxFrameRate()
+            });
         if !supports_target_rate {
             return;
         }
@@ -241,7 +269,9 @@ mod macos {
         queue.exec_async(move || {
             unsafe { capture.session.startRunning() };
             if sender.send(capture).is_err() {
-                log::info!("The camera stopped right after starting because the call no longer wants it");
+                log::info!(
+                    "The camera stopped right after starting because the call no longer wants it"
+                );
             }
         });
         let capture = receiver
@@ -295,9 +325,11 @@ mod macos {
                 return;
             };
             let pixel_buffer = CFRetained::into_raw(image_buffer);
-            let buffer = unsafe { NativeBuffer::from_cv_pixel_buffer(pixel_buffer.as_ptr().cast()) };
+            let buffer =
+                unsafe { NativeBuffer::from_cv_pixel_buffer(pixel_buffer.as_ptr().cast()) };
             let ivars = self.ivars();
-            let timestamp_us = i64::try_from(ivars.started_at.elapsed().as_micros()).unwrap_or(i64::MAX);
+            let timestamp_us =
+                i64::try_from(ivars.started_at.elapsed().as_micros()).unwrap_or(i64::MAX);
             ivars.source.capture_frame(&VideoFrame {
                 rotation: VideoRotation::VideoRotation0,
                 timestamp_us,

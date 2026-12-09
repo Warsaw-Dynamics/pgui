@@ -64,7 +64,11 @@ impl SendParameters {
     }
 }
 
-fn camera_layer(rid: &'static str, max_bitrate_bps: u64, scale_resolution_down_by: f64) -> Encoding {
+fn camera_layer(
+    rid: &'static str,
+    max_bitrate_bps: u64,
+    scale_resolution_down_by: f64,
+) -> Encoding {
     Encoding {
         rid: Some(rid),
         max_bitrate_bps,
@@ -117,8 +121,13 @@ pub trait PeerConnection: 'static {
     fn accept_answer(&self, sdp: String) -> LocalBoxFuture<'static, Result<()>>;
     fn answer(&self, offer: String) -> LocalBoxFuture<'static, Result<String>>;
     fn add_candidate(&self, candidate: Option<String>) -> LocalBoxFuture<'static, Result<()>>;
-    fn add_sender(&self, track: &Self::LocalTrack, parameters: &SendParameters) -> Result<SenderId>;
-    fn replace_sender_track(&self, sender: SenderId, track: &Self::LocalTrack) -> LocalBoxFuture<'static, Result<()>>;
+    fn add_sender(&self, track: &Self::LocalTrack, parameters: &SendParameters)
+    -> Result<SenderId>;
+    fn replace_sender_track(
+        &self,
+        sender: SenderId,
+        track: &Self::LocalTrack,
+    ) -> LocalBoxFuture<'static, Result<()>>;
     fn remove_sender(&self, sender: SenderId) -> Result<()>;
     fn mid(&self, sender: SenderId) -> Option<String>;
     fn restart_ice(&self);

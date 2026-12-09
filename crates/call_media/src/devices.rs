@@ -25,8 +25,14 @@ pub trait MediaDevices: 'static {
     type LocalTrack;
 
     fn list(&self) -> LocalBoxFuture<'static, Result<Vec<Device>>>;
-    fn open_camera(&self, device_id: Option<String>) -> LocalBoxFuture<'static, Result<Self::LocalTrack>>;
-    fn open_microphone(&self, device_id: Option<String>) -> LocalBoxFuture<'static, Result<Self::LocalTrack>>;
+    fn open_camera(
+        &self,
+        device_id: Option<String>,
+    ) -> LocalBoxFuture<'static, Result<Self::LocalTrack>>;
+    fn open_microphone(
+        &self,
+        device_id: Option<String>,
+    ) -> LocalBoxFuture<'static, Result<Self::LocalTrack>>;
     fn use_speaker(&self, device_id: Option<String>) -> LocalBoxFuture<'static, Result<()>>;
     fn changes(&self) -> LocalBoxStream<'static, ()>;
 }

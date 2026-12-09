@@ -207,7 +207,10 @@ fn monotonic_timestamp_us() -> i64 {
         .max(1)
 }
 
-fn latest_frames(track: &RtcVideoTrack, executor: &BackgroundExecutor) -> LocalBoxStream<'static, BoxVideoFrame> {
+fn latest_frames(
+    track: &RtcVideoTrack,
+    executor: &BackgroundExecutor,
+) -> LocalBoxStream<'static, BoxVideoFrame> {
     let latest = Arc::new(Mutex::new(None));
     let (mut wake, woken) = mpsc::channel::<()>(1);
     executor

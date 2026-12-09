@@ -46,14 +46,11 @@ const STREAM_TIMEOUT: Duration = Duration::from_millis(100);
 const TONE_AMPLITUDE: f32 = 0.2;
 
 #[cfg(target_os = "macos")]
-const MICROPHONE_ACCESS_HINT: &str =
-    "Microphone access may be refused; allow this app in System Settings > Privacy & Security > Microphone and try again";
+const MICROPHONE_ACCESS_HINT: &str = "Microphone access may be refused; allow this app in System Settings > Privacy & Security > Microphone and try again";
 #[cfg(target_os = "windows")]
-const MICROPHONE_ACCESS_HINT: &str =
-    "Microphone access may be refused; allow it in Settings > Privacy & security > Microphone and try again";
+const MICROPHONE_ACCESS_HINT: &str = "Microphone access may be refused; allow it in Settings > Privacy & security > Microphone and try again";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const MICROPHONE_ACCESS_HINT: &str =
-    "Check that the microphone is connected, that no other app holds it, and that this app may use audio devices";
+const MICROPHONE_ACCESS_HINT: &str = "Check that the microphone is connected, that no other app holds it, and that this app may use audio devices";
 
 type EchoCanceller = Arc<Mutex<apm::AudioProcessingModule>>;
 type Mixer = Arc<Mutex<audio_mixer::AudioMixer>>;
@@ -152,7 +149,8 @@ impl AudioStack {
         };
         self.mixer.lock().add_source(source.clone());
 
-        let mut stream = NativeAudioStream::new(track.clone(), SAMPLE_RATE as i32, CHANNEL_COUNT as i32);
+        let mut stream =
+            NativeAudioStream::new(track.clone(), SAMPLE_RATE as i32, CHANNEL_COUNT as i32);
         let receive = self.executor.spawn_with_priority(Priority::RealtimeAudio, {
             let source = source.clone();
             async move {
@@ -173,16 +171,29 @@ impl AudioStack {
     pub fn capture_microphone(&self, device_id: Option<String>) -> Result<NativeLocalTrack> {
         let device_changes = default_device_changes(Direction::Input);
         let (frame_sender, frame_receiver) = mpsc::channel::<AudioFrame<'static>>(1);
-        let stream = start_input_stream(device_id.as_deref(), self.echo_canceller.clone(), frame_sender.clone())?;
+        let stream = start_input_stream(
+            device_id.as_deref(),
+            self.echo_canceller.clone(),
+            frame_sender.clone(),
+        )?;
 
         let source = new_audio_source();
-        let track = self.factory.create_audio_track("microphone", source.clone());
-        let transmit = self
-            .executor
-            .spawn_with_priority(Priority::RealtimeAudio, transmit_frames(source, frame_receiver));
+        let track = self
+            .factory
+            .create_audio_track("microphone", source.clone());
+        let transmit = self.executor.spawn_with_priority(
+            Priority::RealtimeAudio,
+            transmit_frames(source, frame_receiver),
+        );
         let capture = self.executor.spawn_with_priority(
             Priority::RealtimeAudio,
-            follow_input_device(stream, device_changes, device_id, self.echo_canceller.clone(), frame_sender),
+            follow_input_device(
+                stream,
+                device_changes,
+                device_id,
+                self.echo_canceller.clone(),
+                frame_sender,
+            ),
         );
         Ok(NativeLocalTrack::audio(track, (transmit, capture)))
     }
@@ -310,9 +321,10 @@ async fn play_output(
     loop {
         let device_changes = default_device_changes(Direction::Output);
         let speaker_id = speaker.lock().clone();
-        let stream = start_output_stream(speaker_id.as_deref(), echo_canceller.clone(), mixer.clone())
-            .inspect_err(|error| report_output_failure(&output_failures, error))
-            .ok();
+        let stream =
+            start_output_stream(speaker_id.as_deref(), echo_canceller.clone(), mixer.clone())
+                .inspect_err(|error| report_output_failure(&output_failures, error))
+                .ok();
         let mut changes = futures::stream::select(device_changes, &mut speaker_changes);
         if changes.next().await.is_none() {
             return;
@@ -329,12 +341,19 @@ fn report_output_failure(output_failures: &OutputFailures, error: &anyhow::Error
         .retain(|listener| listener.unbounded_send(reason.clone()).is_ok());
 }
 
-fn start_output_stream(device_id: Option<&str>, echo_canceller: EchoCanceller, mixer: Mixer) -> Result<cpal::Stream> {
+fn start_output_stream(
+    device_id: Option<&str>,
+    echo_canceller: EchoCanceller,
+    mixer: Mixer,
+) -> Result<cpal::Stream> {
     let device = resolve_device(device_id, Direction::Output)?;
     let config = device
         .default_output_config()
         .context("Could not read the audio format of the speaker; choose another speaker")?;
-    log::info!("Playing call audio on {} with {config:?}", device_label(&device));
+    log::info!(
+        "Playing call audio on {} with {config:?}",
+        device_label(&device)
+    );
 
     let mut speaker_frames = SpeakerFrames {
         channels: u32::from(config.channels()),
@@ -351,7 +370,9 @@ fn start_output_stream(device_id: Option<&str>, echo_canceller: EchoCanceller, m
             |error| log::error!("Call audio playback failed: {error}"),
             Some(STREAM_TIMEOUT),
         )
-        .context("Could not open the speaker; check that it is connected or choose another speaker")?;
+        .context(
+            "Could not open the speaker; check that it is connected or choose another speaker",
+        )?;
     stream
         .play()
         .context("Could not start playing on the speaker; check that it is connected or choose another speaker")?;
@@ -377,7 +398,9 @@ impl SpeakerFrames {
                 self.pending = rest;
                 return;
             }
-            let Some((prefix, suffix)) = std::mem::take(&mut data).split_at_mut_checked(self.pending.len()) else {
+            let Some((prefix, suffix)) =
+                std::mem::take(&mut data).split_at_mut_checked(self.pending.len())
+            else {
                 return;
             };
             prefix.copy_from_slice(&self.pending);
@@ -421,7 +444,10 @@ impl SpeakerFrames {
     }
 }
 
-async fn transmit_frames(source: NativeAudioSource, mut frames: mpsc::Receiver<AudioFrame<'static>>) {
+async fn transmit_frames(
+    source: NativeAudioSource,
+    mut frames: mpsc::Receiver<AudioFrame<'static>>,
+) {
     while let Some(frame) = frames.next().await {
         if let Err(error) = source.capture_frame(&frame).await {
             log::warn!("Could not send a microphone frame to the call: {error}");
@@ -440,9 +466,13 @@ async fn follow_input_device(
     while device_changes.next().await.is_some() {
         drop(stream.take());
         device_changes = default_device_changes(Direction::Input);
-        stream = start_input_stream(device_id.as_deref(), echo_canceller.clone(), frame_sender.clone())
-            .inspect_err(|error| log::error!("{error:#}"))
-            .ok();
+        stream = start_input_stream(
+            device_id.as_deref(),
+            echo_canceller.clone(),
+            frame_sender.clone(),
+        )
+        .inspect_err(|error| log::error!("{error:#}"))
+        .ok();
     }
 }
 
@@ -452,9 +482,11 @@ fn start_input_stream(
     frame_sender: mpsc::Sender<AudioFrame<'static>>,
 ) -> Result<cpal::Stream> {
     let device = resolve_device(device_id, Direction::Input)?;
-    let config = device
-        .default_input_config()
-        .map_err(|error| anyhow!("Could not read the audio format of the microphone ({error}). {MICROPHONE_ACCESS_HINT}"))?;
+    let config = device.default_input_config().map_err(|error| {
+        anyhow!(
+            "Could not read the audio format of the microphone ({error}). {MICROPHONE_ACCESS_HINT}"
+        )
+    })?;
     let device_channels = u32::from(config.channels());
     let device_sample_rate = config.sample_rate();
     let device_frame_length = (device_sample_rate / 100 * device_channels) as usize;
@@ -483,10 +515,12 @@ fn start_input_stream(
             |error| log::error!("Microphone capture failed: {error}"),
             Some(STREAM_TIMEOUT),
         )
-        .map_err(|error| anyhow!("Could not open the microphone ({error}). {MICROPHONE_ACCESS_HINT}"))?;
-    stream
-        .play()
-        .map_err(|error| anyhow!("Could not start the microphone ({error}). {MICROPHONE_ACCESS_HINT}"))?;
+        .map_err(|error| {
+            anyhow!("Could not open the microphone ({error}). {MICROPHONE_ACCESS_HINT}")
+        })?;
+    stream.play().map_err(|error| {
+        anyhow!("Could not start the microphone ({error}). {MICROPHONE_ACCESS_HINT}")
+    })?;
     Ok(stream)
 }
 
@@ -547,15 +581,17 @@ impl MicrophoneFrames {
             );
             return;
         }
-        if let Err(error) = self
-            .echo_canceller
-            .lock()
-            .process_stream(&mut samples, SAMPLE_RATE as i32, CHANNEL_COUNT as i32)
-        {
+        if let Err(error) = self.echo_canceller.lock().process_stream(
+            &mut samples,
+            SAMPLE_RATE as i32,
+            CHANNEL_COUNT as i32,
+        ) {
             log::warn!("Echo cancellation could not process a microphone frame: {error}");
         }
         if let Err(error) = self.frame_sender.try_send(audio_frame(samples)) {
-            log::trace!("Dropped a microphone frame because the previous one is still being sent: {error}");
+            log::trace!(
+                "Dropped a microphone frame because the previous one is still being sent: {error}"
+            );
         }
     }
 }
@@ -615,7 +651,9 @@ impl audio_mixer::AudioMixerSource for MixerSource {
 
     fn get_audio_frame_with_info(&self, target_sample_rate: u32) -> Option<AudioFrame<'_>> {
         if target_sample_rate != SAMPLE_RATE {
-            log::warn!("The audio mixer asked for {target_sample_rate} Hz; remote audio is only kept at {SAMPLE_RATE} Hz");
+            log::warn!(
+                "The audio mixer asked for {target_sample_rate} Hz; remote audio is only kept at {SAMPLE_RATE} Hz"
+            );
             return None;
         }
         let samples = self.queue.lock().pop_front()?;
@@ -643,9 +681,12 @@ fn resolve_device(device_id: Option<&str>, direction: Direction) -> Result<cpal:
             .context("No speaker was found; connect speakers or headphones and try again")?,
     };
     #[cfg(target_os = "windows")]
-    let device = host
-        .device_by_id(&device.id()?)
-        .with_context(|| format!("The default {} disappeared while opening it; try again", direction.device_noun()))?;
+    let device = host.device_by_id(&device.id()?).with_context(|| {
+        format!(
+            "The default {} disappeared while opening it; try again",
+            direction.device_noun()
+        )
+    })?;
     Ok(device)
 }
 
@@ -696,7 +737,9 @@ fn samples_as_i16(sample_format: cpal::SampleFormat, data: &cpal::Data) -> Resul
         cpal::SampleFormat::U64 => convert_samples::<u64>(data),
         cpal::SampleFormat::F32 => convert_samples::<f32>(data),
         cpal::SampleFormat::F64 => convert_samples::<f64>(data),
-        other => anyhow::bail!("The microphone delivers {other:?} samples, which call audio cannot read; choose another microphone"),
+        other => anyhow::bail!(
+            "The microphone delivers {other:?} samples, which call audio cannot read; choose another microphone"
+        ),
     }
 }
 
@@ -708,7 +751,10 @@ where
     let samples = data
         .as_slice::<Source>()
         .context("The microphone delivered samples in another format than it announced; choose another microphone")?;
-    Ok(samples.iter().map(|sample| sample.to_sample::<i16>()).collect())
+    Ok(samples
+        .iter()
+        .map(|sample| sample.to_sample::<i16>())
+        .collect())
 }
 
 #[cfg(target_os = "macos")]
@@ -734,10 +780,11 @@ mod macos {
     use std::task::{Context, Poll};
 
     use coreaudio::sys::{
-        AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-        AudioObjectRemovePropertyListener, OSStatus, kAudioDevicePropertyStreamFormat,
-        kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioObjectPropertyElementMaster, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+        AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectID,
+        AudioObjectPropertyAddress, AudioObjectRemovePropertyListener, OSStatus,
+        kAudioDevicePropertyStreamFormat, kAudioHardwarePropertyDefaultInputDevice,
+        kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyElementMaster,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
         kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
     };
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -770,7 +817,9 @@ mod macos {
             let (sender, changes) = unbounded();
             let callback = Box::new(ListenerCallback(Box::new(move || {
                 if let Err(error) = sender.unbounded_send(()) {
-                    log::debug!("An audio device change arrived after its listener was closed: {error}");
+                    log::debug!(
+                        "An audio device change arrived after its listener was closed: {error}"
+                    );
                 }
             })));
             let mut listener = DefaultDeviceChangeListener {
@@ -788,9 +837,19 @@ mod macos {
             Ok(listener)
         }
 
-        fn add(&self, object: AudioObjectID, address: AudioObjectPropertyAddress) -> anyhow::Result<()> {
-            let status =
-                unsafe { AudioObjectAddPropertyListener(object, &address, Some(call_listener), self.callback_pointer()) };
+        fn add(
+            &self,
+            object: AudioObjectID,
+            address: AudioObjectPropertyAddress,
+        ) -> anyhow::Result<()> {
+            let status = unsafe {
+                AudioObjectAddPropertyListener(
+                    object,
+                    &address,
+                    Some(call_listener),
+                    self.callback_pointer(),
+                )
+            };
             coreaudio::Error::from_os_status(status).map_err(|error| {
                 anyhow::anyhow!(
                     "Could not watch for changes of the default {} ({error}); plugging in a device will not switch to it",
@@ -801,7 +860,12 @@ mod macos {
 
         fn remove(&self, object: AudioObjectID, address: AudioObjectPropertyAddress) {
             let status = unsafe {
-                AudioObjectRemovePropertyListener(object, &address, Some(call_listener), self.callback_pointer())
+                AudioObjectRemovePropertyListener(
+                    object,
+                    &address,
+                    Some(call_listener),
+                    self.callback_pointer(),
+                )
             };
             if let Err(error) = coreaudio::Error::from_os_status(status) {
                 log::warn!(
@@ -820,7 +884,10 @@ mod macos {
 
     impl Drop for DefaultDeviceChangeListener {
         fn drop(&mut self) {
-            self.remove(kAudioObjectSystemObject, default_device_address(self.direction));
+            self.remove(
+                kAudioObjectSystemObject,
+                default_device_address(self.direction),
+            );
             if self.device != 0 {
                 self.remove(self.device, stream_format_address(self.direction));
             }
