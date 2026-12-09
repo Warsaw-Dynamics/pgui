@@ -5,8 +5,8 @@
 //! `CallHandle` to publish, mute, ask for layers and leave, reads `CallEvent`s, and runs `CallSession::run` on its
 //! foreground executor. Until the call lets the person in (a waiting room may come first), commands wait and run
 //! once it does. While a lost socket is resumed with the resume secret, media keeps flowing on the peer connections,
-//! so muting, unpublishing and replacing a track take effect on the track at once and only their frames wait for the
-//! call to be back; the resume backoff runs beside the commands rather than in front of them. Dropping the session,
+//! so publishing, muting, unpublishing and replacing a track take effect on the tracks at once, in the order given,
+//! and only their frames and offers wait for the call to be back; the resume backoff runs beside the commands rather than in front of them. Dropping the session,
 //! also by cancelling its task, stops every published track and closes both connections.
 
 use std::collections::BTreeMap;
@@ -488,6 +488,11 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             Input::Command(Command::Unmute(source)) => {
                 self.mute_locally(source, Mute::Unmuted);
             }
+            Input::Command(Command::Publish { source, track }) => {
+                if self.add_publication_locally(source, track).await? {
+                    self.renegotiate = true;
+                }
+            }
             Input::Command(Command::Unpublish(source)) => {
                 if self.remove_publication_locally(source)? {
                     self.renegotiate = true;
@@ -546,8 +551,16 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
     }
 
     async fn add_publication(&mut self, source: Source, track: B::LocalTrack) -> Result<()> {
+        if self.add_publication_locally(source, track).await? {
+            self.offer_publish().await?;
+        }
+        Ok(())
+    }
+
+    async fn add_publication_locally(&mut self, source: Source, track: B::LocalTrack) -> Result<bool> {
         if self.publications.iter().any(|publication| publication.source == source) {
-            return self.replace_publication(source, track).await;
+            self.replace_publication(source, track).await?;
+            return Ok(false);
         }
         let sender = self
             .connection(PeerConnectionName::Publish)?
@@ -559,7 +572,7 @@ impl<B: MediaBackend, S: Signalling> CallSession<B, S> {
             muted: false,
             announced: false,
         });
-        self.offer_publish().await
+        Ok(true)
     }
 
     async fn replace_publication(&mut self, source: Source, track: B::LocalTrack) -> Result<()> {
@@ -1412,6 +1425,29 @@ mod tests {
         assert!(microphone.is_muted());
         assert_eq!(harness.frames(), frames_before_mute);
         assert_eq!(harness.events(), vec!["joined".to_string(), "reconnecting".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    fn should_keep_a_source_published_and_muted_while_resuming_muted_once_resumed() -> Result<()> {
+        // given
+        let mut harness = Harness::joined(Some("secret"))?;
+        let microphone = FakeTrack::default();
+        harness.recorded.borrow_mut().failing_sends = 1;
+        harness.handle.want_layers(BTreeMap::from([(ParticipantId("p_2".into()), Quality::Low)]))?;
+
+        // when
+        harness.handle.publish(Source::Microphone, microphone.clone())?;
+        harness.handle.mute(Source::Microphone)?;
+        harness.settle();
+
+        // then
+        assert!(microphone.is_muted());
+        assert!(harness.frames().contains(&ClientFrame::Track {
+            mid: "0".into(),
+            source: Source::Microphone,
+            muted: true,
+        }));
         Ok(())
     }
 
