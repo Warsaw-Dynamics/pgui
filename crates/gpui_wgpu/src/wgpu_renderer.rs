@@ -1026,6 +1026,7 @@ impl WgpuRenderer {
         let resources = &mut core.resources;
 
         // Wait for any in-flight GPU work to complete before destroying textures
+        #[cfg(not(target_family = "wasm"))]
         if let Err(e) = resources.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: None,
